@@ -23,7 +23,9 @@ from openmm import app, unit, XmlSerializer
 from pyadmd.io.namd import NAMDInputReader
 from pyadmd.io.openmm_restart import OpenMMRestartReader
 from pyadmd.io.state import SystemState, load_reference_state
-from pyadmd.io.dcd import _count_dcd_frames
+from pyadmd.io.trajectory import (
+    count_frames, make_traj_reporter, resolve_traj_file, traj_ext, traj_format_of,
+)
 from pyadmd.modes.projection import get_projection_setup, compute_mode_projections_df
 from pyadmd.simulation.engine import OpenMMSimulationEngine
 from pyadmd.simulation.system_builder import OpenMMSystemBuilder
@@ -33,39 +35,45 @@ import warnings
 warnings.filterwarnings('ignore', category=DeprecationWarning, module='MDAnalysis.coordinates.DCD')
 
 
-def _merge_replica_dcds(console, cwd: str, replicas: int, psffile: str) -> mda.Universe:
+def _merge_replica_dcds(console, cwd: str, replicas: int, psffile: str,
+                        traj_format: str = 'dcd') -> mda.Universe:
     """
-    Concatenate all replica DCD files into a single MDAnalysis Universe.
+    Concatenate all replica trajectory files (DCD or XTC) into a single
+    MDAnalysis Universe.
 
-    Scans ``rep1`` through ``rep{replicas}`` for a ``rep{N}.dcd`` trajectory
-    file, skipping any replica whose DCD is missing, and loads the found
-    files as frames of a single merged pseudo-trajectory.
+    Scans ``rep1`` through ``rep{replicas}`` for a ``rep{N}.dcd`` or
+    ``rep{N}.xtc`` trajectory file, skipping any replica whose trajectory
+    is missing, and loads the found files as frames of a single merged
+    pseudo-trajectory.
 
     Args:
         console (ConsoleConfig): Console configuration object for formatted output.
         cwd (str): Working directory containing the ``rep{N}/`` replica folders.
         replicas (int): Number of replicas to scan for.
         psffile (str): Path to the shared PSF topology file.
+        traj_format (str): Preferred replica trajectory format, ``'dcd'``
+            (default) or ``'xtc'`` (the ``run`` ``--out-traj`` value); the
+            other format is used as a fallback if only it exists.
 
     Returns:
         MDAnalysis.Universe: Universe built from the PSF topology and the
-            concatenated replica DCD files.
+            concatenated replica trajectory files.
 
     Raises:
-        FileNotFoundError: If no replica DCD files are found.
+        FileNotFoundError: If no replica trajectory files are found.
     """
     dcd_files = []
     for rep in range(1, replicas + 1):
-        dcd = f"{cwd}/rep{rep}/rep{rep}.dcd"
-        if os.path.exists(dcd):
+        dcd = resolve_traj_file(f"{cwd}/rep{rep}", f"rep{rep}", traj_format)
+        if dcd is not None:
             dcd_files.append(dcd)
         else:
-            print(f"{console.PGM_WRN}DCD not found for {console.WRN} replica {rep}{console.STD}, skipping.")
+            print(f"{console.PGM_WRN}Trajectory not found for {console.WRN} replica {rep}{console.STD}, skipping.")
     if not dcd_files:
-        raise FileNotFoundError("No DCD trajectory files found in any replica directory.")
+        raise FileNotFoundError("No DCD/XTC trajectory files found in any replica directory.")
     print(f"{console.PGM_NAM}Merging {console.EXT}{len(dcd_files)}"
-          f"{console.STD} replica DCD files...")
-    u = mda.Universe(psffile, dcd_files, format="DCD")
+          f"{console.STD} replica trajectory files...")
+    u = mda.Universe(psffile, dcd_files, format=traj_format_of(dcd_files[0]))
     print(f"{console.PGM_NAM}Pseudo-trajectory: "
           f"{console.EXT}{len(u.trajectory)}{console.STD} frames total.")
     return u
@@ -143,7 +151,8 @@ def export_cluster(console, params: Dict[str, Any], args_fe) -> bool:
           f"frames written to {console.EXT}{members_csv}{console.STD}.")
 
     if getattr(args_fe, 'dump_pdb', False):
-        merged_u = _merge_replica_dcds(console, cwd, replicas, psffile)
+        merged_u = _merge_replica_dcds(console, cwd, replicas, psffile,
+                                       getattr(run_args, 'out_traj', 'dcd'))
         pdbs_dir = f"{export_dir}/pdbs"
         os.makedirs(pdbs_dir, exist_ok=True)
         for m in members:
@@ -160,7 +169,7 @@ class FreeEnergyCalculator:
     Implements the two-stage free energy protocol.
 
     Protocol:
-      1. Merge all replica DCD trajectories into a single pseudo-trajectory.
+      1. Merge all replica trajectories (DCD or XTC) into a single pseudo-trajectory.
       2. GROMOS clustering on Cα RMSD → centroid structures.
       3. Short standard OpenMM MD per centroid: de-excitation phase (discarded,
          Langevin thermostat) followed by production phase (kept, Nosé-Hoover
@@ -183,7 +192,7 @@ class FreeEnergyCalculator:
                 ParameterStorage.load_parameters().
             args_fe (argparse.Namespace): Command line arguments for the
                 free-energy subcommand (cutoff, deexcite, production, bins,
-                max_centroids, sel, modes, modes_2d, temp).
+                max_centroids, sel, modes, modes_2d, temp, out_traj).
         """
         self.console = console
         self.params  = params
@@ -234,6 +243,11 @@ class FreeEnergyCalculator:
         self.bins            = int(getattr(args_fe, 'bins',           50))
         self.max_centroids   = int(getattr(args_fe, 'max_centroids',  50))
         self.cluster_sel_str = str(getattr(args_fe, 'sel', 'protein and name CA'))
+
+        # Trajectory formats: replicas as written by ``run``; centroid
+        # production as requested by this ``fel`` call (--out-traj).
+        self._run_traj_format = traj_ext(getattr(run_args, 'out_traj', 'dcd'))
+        self.traj_format      = traj_ext(getattr(args_fe, 'out_traj', 'dcd'))
 
         # Compare against the previous fel run (if any) and resolve
         # effective max_centroids/production_ps
@@ -319,6 +333,7 @@ class FreeEnergyCalculator:
             'deexcite_ps':   self.n_deexcite_ps,
             'max_centroids': self.max_centroids,
             'production_ps': self.n_prod_ps,
+            'out_traj':      self.traj_format,
             'timestamp':     time.strftime('%Y-%m-%d %H:%M:%S'),
         }
         with open(self._run_metadata_path(), 'w') as fh:
@@ -330,8 +345,9 @@ class FreeEnergyCalculator:
         run (if any) and resolve the effective values.
 
         Raises:
-            SystemExit: If ``-s/--sel`` or ``-T/--temp`` differ from the
-                previous run.
+            SystemExit: If ``-s/--sel``, ``-T/--temp`` or ``--out-traj``
+                differ from the previous run (a previous run recorded
+                without ``out_traj`` counts as ``dcd``).
         """
         prev = self._load_run_metadata()
         self._is_append_run = prev is not None   # used only for reporting
@@ -339,7 +355,7 @@ class FreeEnergyCalculator:
             self._save_run_metadata()
             return
 
-        # Selection and temperature must match
+        # Selection, temperature and trajectory format must match
         mismatches = []
         if prev.get('cluster_sel') != self.cluster_sel_str:
             mismatches.append(
@@ -353,6 +369,12 @@ class FreeEnergyCalculator:
                 f"-T/--temp: previous={prev_temp} K "
                 f"vs current={self._temperature} K"
             )
+        prev_traj = prev.get('out_traj', 'dcd')
+        if prev_traj != self.traj_format:
+            mismatches.append(
+                f"--out-traj: previous='{prev_traj}' "
+                f"vs current='{self.traj_format}'"
+            )
         if mismatches:
             print(f"{self.console.PGM_ERR}The following parameter(s) differ "
                   f"from the previous run recorded in "
@@ -362,7 +384,8 @@ class FreeEnergyCalculator:
                 print(f"{self.console.PGM_ERR}  {m}")
             print(f"{self.console.PGM_ERR}Mixing different selections or "
                   "temperatures inside one pooled free energy landscape is "
-                  "not physically valid. Remove or rename the existing "
+                  "not physically valid, and centroid trajectories must keep "
+                  "a single format. Remove or rename the existing "
                   f"{self.console.ERR}fel/{self.console.STD} "
                   "directory to start a fresh calculation with the new "
                   "parameters.")
@@ -411,17 +434,19 @@ class FreeEnergyCalculator:
 
     def merge_trajectories(self):
         """
-        Concatenate all replica DCD files into a single MDAnalysis Universe.
+        Concatenate all replica trajectory files (DCD or XTC) into a single
+        MDAnalysis Universe.
 
         Returns:
 
             MDAnalysis.Universe: Universe built from the PSF topology and the
-                concatenated replica DCD files.
+                concatenated replica trajectory files.
 
         Raises:
-            FileNotFoundError: If no replica DCD files are found.
+            FileNotFoundError: If no replica trajectory files are found.
         """
-        return _merge_replica_dcds(self.console, self.cwd, self.replicas, self.psffile)
+        return _merge_replica_dcds(self.console, self.cwd, self.replicas, self.psffile,
+                                   self._run_traj_format)
 
     def _count_merged_frames_cheap(self) -> int:
         """
@@ -429,13 +454,13 @@ class FreeEnergyCalculator:
         MDAnalysis Universe.
 
         Returns:
-            int: Total frame count across all existing replica DCDs.
+            int: Total frame count across all existing replica trajectories.
         """
         total = 0
         for rep in range(1, self.replicas + 1):
-            dcd = f"{self.cwd}/rep{rep}/rep{rep}.dcd"
-            if os.path.exists(dcd):
-                total += _count_dcd_frames(dcd)
+            dcd = resolve_traj_file(f"{self.cwd}/rep{rep}", f"rep{rep}", self._run_traj_format)
+            if dcd is not None:
+                total += count_frames(dcd)
         return total
 
     # Step 2: GROMOS clustering
@@ -1109,27 +1134,28 @@ class FreeEnergyCalculator:
 
     def _centroid_prod_dcd_name(self, frame_idx: int) -> str:
         """
-        Return the filename (no directory) of a centroid's production DCD.
+        Return the filename (no directory) of a centroid's production
+        trajectory (DCD or XTC, per ``--out-traj``).
 
         Args:
             frame_idx (int): Centroid frame index in the merged
                 pseudo-trajectory (``cluster['centroid']``).
 
         Returns:
-            str: ``centroid_{frame_idx}.dcd``.
+            str: ``centroid_{frame_idx}.dcd`` or ``centroid_{frame_idx}.xtc``.
         """
-        return f"centroid_{frame_idx}.dcd"
+        return f"centroid_{frame_idx}.{self.traj_format}"
 
     def _centroid_prod_dcd_path(self, frame_idx: int) -> str:
         """
-        Return the path to a centroid's production DCD.
+        Return the path to a centroid's production trajectory.
 
         Args:
             frame_idx (int): Centroid frame index in the merged
                 pseudo-trajectory (``cluster['centroid']``).
 
         Returns:
-            str: Path to ``{centroid_dir}/centroid_{frame_idx}.dcd``.
+            str: Path to ``{centroid_dir}/centroid_{frame_idx}.dcd`` (or ``.xtc``).
         """
         return f"{self._centroid_dir(frame_idx)}/{self._centroid_prod_dcd_name(frame_idx)}"
 
@@ -1259,7 +1285,7 @@ class FreeEnergyCalculator:
                 cluster-member fallback attempts.
 
         Returns:
-            Absolute path to the production DCD, or None on failure.
+            Absolute path to the production trajectory (DCD or XTC), or None on failure.
         """
         centroid_dir  = self._centroid_dir(frame_idx)
         os.makedirs(centroid_dir, exist_ok=True)
@@ -1350,8 +1376,8 @@ class FreeEnergyCalculator:
             # Unrestrained production
             print(f"{self.console.PGM_NAM}Performing unrestrained MD on centroids for FEL computation...")
             prod_engine.simulation.reporters.append(
-                app.DCDReporter(prod_dcd_name, self.n_steps,
-                                append=False, enforcePeriodicBox=False)
+                make_traj_reporter(self.traj_format, prod_dcd_name, self.n_steps,
+                                   append=False)
             )
             prod_engine.simulation.step(self.n_prod_cycles * self.n_steps)
             # Final checkpoint
@@ -1385,7 +1411,7 @@ class FreeEnergyCalculator:
             RuntimeError: If no periodic box information can be determined
                 from the last frame or the saved reference box.
         """
-        u  = mda.Universe(self.psffile, dcd_filename, format="DCD")
+        u  = mda.Universe(self.psffile, dcd_filename, format=traj_format_of(dcd_filename))
         ts = u.trajectory[-1]
         has_box = (ts.dimensions is not None
                   and len(ts.dimensions) >= 6
@@ -1476,8 +1502,8 @@ class FreeEnergyCalculator:
                 engine.initialize_state(fallback_state)
 
             engine.simulation.reporters.append(
-                app.DCDReporter(prod_dcd_name, self.n_steps,
-                                append=True, enforcePeriodicBox=False)
+                make_traj_reporter(self.traj_format, prod_dcd_name, self.n_steps,
+                                   append=True)
             )
 
             additional_ps = additional_cycles * self.n_steps * 0.002
@@ -1737,7 +1763,7 @@ class FreeEnergyCalculator:
         prod_dcd = self._centroid_prod_dcd_path(frame_idx)
         if not os.path.exists(prod_dcd):
             return 0
-        return _count_dcd_frames(prod_dcd)
+        return count_frames(prod_dcd)
 
     def _centroid_is_complete(self, frame_idx: int) -> bool:
         """

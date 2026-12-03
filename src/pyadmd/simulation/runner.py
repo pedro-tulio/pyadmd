@@ -16,7 +16,7 @@ from openmm import unit
 from pyadmd.console import ConsoleConfig
 from pyadmd.constants import AKMA_VEL_TO_NM_PS
 from pyadmd.geometry import _kabsch_align
-from pyadmd.io.dcd import _count_dcd_frames
+from pyadmd.io.trajectory import count_frames, traj_ext, truncate_partial_xtc
 from pyadmd.io.namd import NAMDInputReader
 from pyadmd.io.openmm_restart import OpenMMRestartReader
 from pyadmd.io.state import SystemState, make_reference_universe
@@ -251,6 +251,10 @@ class SimulationRunner:
         """
         return (bool(getattr(self.args, 'recalc', False))
                 and getattr(self.args, 'recalc_method', 'random') == 'harmonized')
+
+    def _traj_format(self) -> str:
+        """Return the trajectory format, 'dcd' or 'xtc' (default 'dcd' for older parameter files)."""
+        return traj_ext(getattr(self.args, 'out_traj', 'dcd'))
 
     @staticmethod
     def _state_digest(path: str) -> Optional[str]:
@@ -770,6 +774,7 @@ class SimulationRunner:
                 full_ener=getattr(self.args, 'full_ener', False),
                 n_steps=getattr(self.args, 'n_steps', 50),
                 friction_per_ps=self._nh_frequency,
+                traj_format=self._traj_format(),
             )
             engine.initialize_state(replica_init_state)
 
@@ -810,11 +815,14 @@ class SimulationRunner:
                         f"Cannot restart {self.console.ERR}Replica {rep}{self.console.STD}: correction_state.json missing."
                     )
 
-            # DCD SYNC: one frame per cycle; the DCD header gives the frame count
-            # without needing a topology.
-            dcd_path = f"rep{rep}.dcd"
+            # DCD SYNC: one frame per cycle; the frame count comes from the DCD
+            # header, or from an XTC frame-header scan (a partial trailing XTC
+            # frame left by a crash is removed first).
+            dcd_path = f"rep{rep}.{self._traj_format()}"
             if os.path.exists(dcd_path):
-                n_dcd_frames = _count_dcd_frames(dcd_path)
+                if self._traj_format() == 'xtc':
+                    truncate_partial_xtc(dcd_path)
+                n_dcd_frames = count_frames(dcd_path)
                 if n_dcd_frames > 0:
                     if self._diversity_enabled() and n_dcd_frames != loop:
                         raise ValueError("beta DCD/checkpoint/state cycles differ; "
@@ -829,7 +837,7 @@ class SimulationRunner:
                               f"{self.console.EXT}{n_dcd_frames}{self.console.STD} frames, consistent with JSON cycle "
                               f"{self.console.EXT}{loop}{self.console.STD}.")
                 else:
-                    print(f"{self.console.PGM_WRN}Could not read DCD header for "
+                    print(f"{self.console.PGM_WRN}Could not read the frame count of "
                           f"{self.console.WRN}Replica {rep}{self.console.STD} ({self.console.WRN}{dcd_path}{self.console.STD}). "
                           f"Proceeding with JSON cycle {self.console.WRN}{loop}{self.console.STD}.")
 
@@ -875,6 +883,7 @@ class SimulationRunner:
                 full_ener=getattr(self.args, 'full_ener', False),
                 n_steps=getattr(self.args, 'n_steps', 50),
                 friction_per_ps=self._nh_frequency,
+                traj_format=self._traj_format(),
             )
             chk = "checkpoint.chk"
             if not os.path.exists(chk):

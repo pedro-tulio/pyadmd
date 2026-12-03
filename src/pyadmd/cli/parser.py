@@ -75,8 +75,7 @@ def parse_arguments() -> argparse.Namespace:
 
     run_openmm = opt_run.add_argument_group('OpenMM input files (required when -src OPENMM)')
     run_openmm.add_argument('-rst', '--rstfile', action="store", type=str, default=None,
-                            help="OpenMM XML restart file (.rst) written by XmlSerializer.serialize(state) "
-                            "with getPositions=True, getVelocities=True")
+                            help="OpenMM XML restart file")
 
     run_optional = opt_run.add_argument_group('Optional arguments')
     run_optional.add_argument('-m', '--model', action="store", type=str.upper,
@@ -102,6 +101,10 @@ def parse_arguments() -> argparse.Namespace:
                               "Ignored with --no-correc (fixed at 1000 steps = 2 ps)")
     run_optional.add_argument('--nh-frequency', action="store", type=float, default=1.0, metavar='PS⁻¹',
                               help="Nose-Hoover thermostat coupling frequency in ps⁻¹ (default: 1.0)")
+    run_optional.add_argument('--out-traj', action="store", type=str.lower, default="dcd",
+                              choices=["dcd", "xtc"], metavar='FORMAT',
+                              help="Replica trajectory format: dcd (default) or xtc. XTC stores the "
+                              "full system with 0.001 nm precision (lossy) at a fraction of the DCD size")
 
     run_flags = opt_run.add_argument_group('Flags')
     run_flags.add_argument('-n', '--no-correc', action='store_true',
@@ -185,6 +188,11 @@ def parse_arguments() -> argparse.Namespace:
                            '(default: "protein and name CA")')
     fe_params.add_argument('--max-centroids', type=int, default=50, metavar='N',
                            help='Maximum number of centroids submitted to MD (default: 50)')
+    fe_params.add_argument('--out-traj', type=str.lower, default="dcd", choices=["dcd", "xtc"],
+                           metavar='FORMAT',
+                           help='Centroid production trajectory format: dcd (default) or xtc '
+                           '(full system, 0.001 nm precision, lossy). Must stay the same across '
+                           'repeated fel calls on the same simulation')
 
     fe_export = opt_fe.add_argument_group('Cluster inspection (skips the FEL protocol entirely when used)')
     fe_export.add_argument('--export-cluster', type=int, default=None, metavar='FRAME',
@@ -203,8 +211,8 @@ def parse_arguments() -> argparse.Namespace:
     opt_analyze = subparsers.add_parser('analyze', help="Analyze simulation results and generate plots")
     opt_analyze.add_argument('-src', '--source', action="store", type=str.lower,
                              default="pyadmd", choices=["pyadmd", "fel"],
-                             help="Trajectory source to analyze: 'pyadmd' for rep{N}.dcd replica "
-                             "trajectories (default), or 'fel' for centroid production trajectories "
+                             help="Trajectory source to analyze: 'pyadmd' for rep{N} replica "
+                             "trajectories, .dcd or .xtc (default), or 'fel' for centroid production trajectories "
                              "from a completed 'fel' run")
     opt_analyze.add_argument('-r', '--rough', action='store_true',
                              help='Perform rough analysis (every 5ps instead of every frame)')

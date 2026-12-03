@@ -1,6 +1,5 @@
 """Post-hoc structural analysis (RMSD, RoG, SASA, hydrophobic exposure, RMSF, DCCM/LMI, DSSP)."""
 
-import glob
 import json
 import multiprocessing as mp
 import os
@@ -31,6 +30,7 @@ from pyadmd.console import ConsoleConfig
 from pyadmd.analysis.completion import check_pyadmd_completion
 from pyadmd.fel.completion import check_fel_completion
 from pyadmd.io.state import load_reference_state
+from pyadmd.io.trajectory import find_traj_files, resolve_traj_file, traj_format_of
 from pyadmd.modes.projection import get_projection_setup, compute_mode_projections_df
 
 # Ignore warnings
@@ -63,7 +63,7 @@ class Analyzer:
         console (ConsoleConfig): Console configuration object for formatted output
         param_file (str): Path to parameter JSON file
         rough (bool): If True, analyze every 5ps instead of every frame
-        source (str): Trajectory source: 'pyadmd' (rep{N}.dcd replicas) or
+        source (str): Trajectory source: 'pyadmd' (rep{N}.dcd/.xtc replicas) or
             'fel' (centroid production trajectories).
         unit_col (str): Column/key name used to identify an analysis unit
             ('replica' for pyadmd, 'centroid_frame' for fel).
@@ -95,7 +95,7 @@ class Analyzer:
             no_modeproj (bool): If True, skip the mode-projection analysis
                 (per-mode MRMS displacement CSV and KDE scatter plots)
             source (str): Trajectory source to analyze: 'pyadmd' (default) for
-                rep{N}.dcd replica trajectories, or 'fel' for centroid
+                rep{N}.dcd/.xtc replica trajectories, or 'fel' for centroid
                 production trajectories from a completed 'fel' run.
         """
         self.console = console
@@ -434,9 +434,9 @@ class Analyzer:
                 try:
                     first_rep_dir = replica_dirs[0]
                     psf_file = f"{first_rep_dir}/../inputs/{self.params['args']['psffile'].split('/')[-1]}"
-                    dcd_files = sorted(glob.glob(f"{first_rep_dir}/rep*.dcd"))
+                    dcd_files = sorted(find_traj_files(first_rep_dir, "rep*"))
                     if dcd_files:
-                        u = mda.Universe(psf_file, dcd_files[0], format="DCD")
+                        u = mda.Universe(psf_file, dcd_files[0], format=traj_format_of(dcd_files[0]))
                         n_frames = len(u.trajectory)
                         frame_step = max(1, int(5 / (sim_time / n_frames)))
                         print(f"{self.console.PGM_NAM}Using rough analysis: analyzing every {self.console.EXT}{frame_step}{self.console.STD} "
@@ -519,7 +519,7 @@ class Analyzer:
         Analyze all fel centroid production trajectories and generate plots.
 
         Mirrors ``analyze_all_replicas``, but the analysis units are
-        fel centroids (``fel/centroids/centroid_frame{F}/centroid_{F}.dcd``)
+        fel centroids (``fel/centroids/centroid_frame{F}/centroid_{F}.dcd`` or ``.xtc``)
         instead of pyadmd replicas, and the shared (target) time axis is the
         ``production_ps`` value already recorded in
         ``fel/run_metadata.json`` (playing the role
@@ -597,7 +597,7 @@ class Analyzer:
         # Discover centroid production trajectories, sorted by frame index
         centroid_pattern = re.compile(r"centroid_frame(\d+)")
         centroid_dcds = sorted(
-            glob.glob(f"{cwd}/fel/centroids/centroid_frame*/centroid_*.dcd"),
+            find_traj_files(f"{cwd}/fel/centroids/centroid_frame*", "centroid_*"),
             key=lambda p: int(centroid_pattern.search(p).group(1))
         )
 
@@ -725,7 +725,7 @@ class Analyzer:
 
         Args:
             dcd_file (str): Absolute path to the centroid's production DCD
-                file (``centroid_{F}.dcd``).
+                or XTC file (``centroid_{F}.dcd``/``.xtc``).
             psf_file (str): Absolute path to the shared PSF topology file.
             frame_idx (int): Centroid frame index, echoed in the return value.
             sim_time (float): Shared target production time in picoseconds
@@ -785,11 +785,11 @@ class Analyzer:
     def analyze_replica(self, rep_dir: str, rep_num: int, sim_time: int, rep_analysis_dir: str,
                         cycle_ps: float = 100 * _PS_PER_STEP) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Optional[np.ndarray], Optional[np.ndarray]]:
         """
-        Resolve the DCD/PSF paths for a single pyAdMD replica, then delegate
+        Resolve the DCD/XTC and PSF paths for a single pyAdMD replica, then delegate
         the actual per-frame computation to ``_analyze_trajectory``.
 
         Args:
-            rep_dir (str): Absolute path to the replica directory containing the rep{N}.dcd file.
+            rep_dir (str): Absolute path to the replica directory containing the rep{N}.dcd or rep{N}.xtc file.
             rep_num (int): Replica number identifier used in output labels and filenames.
             sim_time (int): Total (target) simulation time in picoseconds,
                 used for plot axis scaling only (see ``_analyze_trajectory``).
@@ -808,15 +808,18 @@ class Analyzer:
                   replica, residue_index, residue_name, rmsf.
                 - dccm (np.ndarray or None): (n_ca, n_ca) DCCM matrix.
                 - lmi (np.ndarray or None): (n_ca, n_ca) LMI matrix.
-                All are empty/None if the PSF or DCD file is not found.
+                All are empty/None if the PSF or trajectory file is not found.
         """
-        # Find the DCD trajectory file for this replica
-        dcd_files = sorted(glob.glob(f"{rep_dir}/rep{rep_num}.dcd"))
+        # Find the trajectory file (DCD or XTC) for this replica; if both exist,
+        # the most recently modified one is used
+        dcd_files = sorted(find_traj_files(rep_dir, f"rep{rep_num}"),
+                           key=os.path.getmtime, reverse=True)
         if not dcd_files:
-            # Fallback: accept any rep*.dcd present in the directory
-            dcd_files = sorted(glob.glob(f"{rep_dir}/rep*.dcd"))
+            # Fallback: accept any rep*.dcd/.xtc present in the directory
+            dcd_files = sorted(find_traj_files(rep_dir, "rep*"),
+                               key=os.path.getmtime, reverse=True)
         if not dcd_files:
-            print(f"{self.console.PGM_WRN}No DCD trajectory found for {self.console.WRN}{self.unit_label.lower()} {rep_num}{self.console.STD}.")
+            print(f"{self.console.PGM_WRN}No DCD/XTC trajectory found for {self.console.WRN}{self.unit_label.lower()} {rep_num}{self.console.STD}.")
             return [], [], None, None
 
         dcd_file = dcd_files[0]
@@ -835,7 +838,7 @@ class Analyzer:
         """
         Analyze every frame of a single trajectory.
 
-        Loads the given DCD trajectory into an MDAnalysis Universe using the
+        Loads the given DCD or XTC trajectory into an MDAnalysis Universe using the
         given PSF as topology, then computes per-frame RMSD, radius of
         gyration, SASA, hydrophobic exposure, and secondary structure
         content, and calculates per-residue RMSF plus (unless skipped) the
@@ -860,7 +863,7 @@ class Analyzer:
 
         Args:
             psf_file (str): Absolute path to the PSF topology file.
-            dcd_file (str): Absolute path to the DCD trajectory file.
+            dcd_file (str): Absolute path to the DCD or XTC trajectory file.
             unit_id (int): Analysis unit identifier (replica number, or
                 centroid frame index), used in output labels/filenames.
             sim_time (float): Total (target) simulation time in
@@ -879,8 +882,8 @@ class Analyzer:
                 on failure.
         """
         try:
-            # Create universe from PSF topology + DCD trajectory
-            u = mda.Universe(psf_file, dcd_file, format="DCD")
+            # Create universe from PSF topology + DCD/XTC trajectory
+            u = mda.Universe(psf_file, dcd_file, format=traj_format_of(dcd_file))
 
             # Get the actual number of frames
             n_frames = len(u.trajectory)
@@ -2052,7 +2055,7 @@ class Analyzer:
 
     def _discover_unit_dcd_pairs(self) -> List[Tuple[int, str]]:
         """
-        Discover per-unit DCD trajectory paths for mode-projection
+        Discover per-unit DCD/XTC trajectory paths for mode-projection
         analysis, mirroring the discovery logic already used in
         ``analyze_all_replicas``/``analyze_all_centroids``.
 
@@ -2066,7 +2069,7 @@ class Analyzer:
 
         if self.source == 'fel':
             centroid_pattern = re.compile(r"centroid_frame(\d+)")
-            for dcd_path in glob.glob(f"{cwd}/fel/centroids/centroid_frame*/centroid_*.dcd"):
+            for dcd_path in find_traj_files(f"{cwd}/fel/centroids/centroid_frame*", "centroid_*"):
                 m = centroid_pattern.search(dcd_path)
                 if m:
                     pairs.append((int(m.group(1)), dcd_path))
@@ -2074,8 +2077,9 @@ class Analyzer:
             args = self.params.get('args', {})
             replicas = args.get('replicas', 10)
             for rep in range(1, replicas + 1):
-                dcd_path = f"{cwd}/rep{rep}/rep{rep}.dcd"
-                if os.path.exists(dcd_path):
+                dcd_path = resolve_traj_file(f"{cwd}/rep{rep}", f"rep{rep}",
+                                             args.get('out_traj', 'dcd'))
+                if dcd_path:
                     pairs.append((rep, dcd_path))
 
         pairs.sort(key=lambda p: p[0])

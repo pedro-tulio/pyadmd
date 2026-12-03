@@ -8,6 +8,7 @@ from openmm import app, unit, Platform
 
 from pyadmd.console import ConsoleConfig
 from pyadmd.io.state import SystemState
+from pyadmd.io.trajectory import XTCReporter, make_traj_reporter, traj_ext
 
 
 class OpenMMSimulationEngine:
@@ -23,8 +24,9 @@ class OpenMMSimulationEngine:
     specifically relied upon to damp local strain (see
     ``friction_per_ps``/``timestep_fs`` below). Up to three reporters are
     attached once and fire automatically on every call to simulation.step():
-      - DCDReporter:        1 frame per n_steps-step cycle (only when
-                             attach_main_dcd=True; see __init__)
+      - Trajectory reporter: 1 frame per n_steps-step cycle, DCD (default)
+                             or XTC (only when attach_main_dcd=True; see
+                             __init__)
       - StateDataReporter:  1 energy/temperature row per cycle
       - CheckpointReporter: exact state every 10 * n_steps steps (10 cycles)
 
@@ -46,7 +48,8 @@ class OpenMMSimulationEngine:
                  n_steps: int = 50, attach_main_dcd: bool = True,
                  file_prefix: str = 'rep', friction_per_ps: float = 1.0,
                  timestep_fs: float = 2.0,
-                 thermostat: str = 'nose_hoover') -> None:
+                 thermostat: str = 'nose_hoover',
+                 traj_format: str = 'dcd') -> None:
         """
         Initialize the simulation engine for a single replica.
 
@@ -63,9 +66,10 @@ class OpenMMSimulationEngine:
             full_ener (bool): If True, write per-term energy decomposition to
                 {file_prefix}{rep_num}_ener_decomp.log each cycle (--full_ener flag).
             n_steps (int): Number of MD steps per excitation cycle.
-            attach_main_dcd (bool): If True (default), attach a
-                DCDReporter writing {file_prefix}{rep_num}.dcd every n_steps
-                steps — the normal pyAdMD replica behavior. If False, this
+            attach_main_dcd (bool): If True (default), attach a trajectory
+                reporter (DCD or XTC, see ``traj_format``) writing
+                {file_prefix}{rep_num}.{dcd|xtc} every n_steps steps — the
+                normal pyAdMD replica behavior. If False, this
                 reporter is never created, so no such file is written at
                 all. Used by callers (e.g. FreeEnergyCalculator's centroid
                 de-excitation/production/extension engines) that have no use
@@ -73,9 +77,9 @@ class OpenMMSimulationEngine:
                 immediately discard it via a since-removed detach step.
             file_prefix (str): Prefix used for the log file
                 ({file_prefix}{rep_num}.log), and, if attach_main_dcd is
-                True, the main DCD file ({file_prefix}{rep_num}.dcd) and the
-                energy-decomposition log. Defaults to 'rep' (the normal
-                pyAdMD replica naming, e.g. rep1.log). FreeEnergyCalculator's
+                True, the main trajectory file ({file_prefix}{rep_num}.dcd or
+                .xtc) and the energy-decomposition log. Defaults to 'rep' (the
+                normal pyAdMD replica naming, e.g. rep1.log). FreeEnergyCalculator's
                 centroid engines pass 'centroid_' so log files read
                 centroid_{frame_idx}.log instead of rep{frame_idx}.log.
             friction_per_ps (float): Thermostat coupling frequency, in inverse
@@ -102,9 +106,13 @@ class OpenMMSimulationEngine:
                 restrained de-excitation phase where the stochastic friction
                 is relied upon to damp local strain during the relief-dip
                 schedule.
+            traj_format (str): Format of the main trajectory: 'dcd'
+                (default) or 'xtc'. XTC stores the full system with 0.001 nm
+                precision (lossy). Ignored when attach_main_dcd is False.
 
         Raises:
-            ValueError: If ``thermostat`` is not 'nose_hoover' or 'langevin'.
+            ValueError: If ``thermostat`` is not 'nose_hoover' or 'langevin',
+                or ``traj_format`` is not 'dcd' or 'xtc'.
         """
         self.console = console
         self.n_atoms = system.getNumParticles()
@@ -146,9 +154,9 @@ class OpenMMSimulationEngine:
         ener_decomp_file = f'{file_prefix}{rep_num}_ener_decomp.log'
         self._total_steps = 0   # updated each run_cycle call; needed for 'progress'
         if attach_main_dcd:
-            dcd_file = f'{file_prefix}{rep_num}.dcd'
+            traj_file = f'{file_prefix}{rep_num}.{traj_ext(traj_format)}'
             self.simulation.reporters.append(
-                app.DCDReporter(dcd_file, n_steps, append=is_restart, enforcePeriodicBox=False)
+                make_traj_reporter(traj_format, traj_file, n_steps, append=is_restart)
             )
         # Full StateDataReporter: every available scalar field written to the log file
         self.simulation.reporters.append(
@@ -413,6 +421,9 @@ class OpenMMSimulationEngine:
 
     def close(self) -> None:
         """Close open file handles (call after the simulation loop finishes)."""
+        for reporter in self.simulation.reporters:
+            if isinstance(reporter, XTCReporter):
+                reporter.close()
         if self._full_ener and hasattr(self, '_ener_decomp_fh') and not self._ener_decomp_fh.closed:
             self._ener_decomp_fh.close()
 
@@ -420,7 +431,7 @@ class OpenMMSimulationEngine:
         """
         Advance the simulation by n_steps.
 
-        DCDReporter and StateDataReporter fire automatically.
+        The trajectory reporter and StateDataReporter fire automatically.
         CheckpointReporter fires every 10 * n_steps steps (10 cycles).
         If --full_ener was set, per-term energy decomposition is written to
         rep{N}_ener_decomp.log after each cycle.

@@ -17,6 +17,7 @@ import pandas as pd
 import MDAnalysis as mda
 
 from pyadmd.io.state import make_reference_universe
+from pyadmd.io.trajectory import traj_format_of
 
 
 def load_single_mode_vector(input_dir: str, psffile: str, coorfile: Optional[str],
@@ -199,9 +200,10 @@ def compute_mode_projections_df(psffile: str,
     Args:
         psffile (str): Path to the PSF topology file.
         unit_dcd_pairs (list[tuple[int, str or None]]): One
-            ``(unit_id, dcd_path)`` pair per unit to project. ``dcd_path``
-            entries that are ``None`` or point to a missing file are
-            skipped (e.g. a failed FEL centroid).
+            ``(unit_id, dcd_path)`` pair per unit to project (DCD or XTC
+            trajectory; the format is taken from the file extension).
+            ``dcd_path`` entries that are ``None`` or point to a missing
+            file are skipped (e.g. a failed FEL centroid).
         unit_col (str): Column name for the unit identifier
             (``'replica'`` or ``'centroid_frame'``).
         cycle_ps (float): Elapsed time per trajectory frame in
@@ -231,7 +233,7 @@ def compute_mode_projections_df(psffile: str,
     for unit_id, dcd_file in unit_dcd_pairs:
         if dcd_file is None or not os.path.exists(dcd_file):
             continue
-        u = mda.Universe(psffile, dcd_file, format="DCD")
+        u = mda.Universe(psffile, dcd_file, format=traj_format_of(dcd_file))
         for i, ts in enumerate(u.trajectory):
             curr_ca = u.atoms.positions[ca_ix_full]        # (n_ca, 3) Å
             disp    = curr_ca - ref_pos_ca_ang              # (n_ca, 3) Å

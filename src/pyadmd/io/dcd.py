@@ -1,9 +1,10 @@
 """DCD-file introspection helpers used for crash recovery / restart bookkeeping."""
 
-import glob
 import json
 import os
 import struct
+
+from pyadmd.io.trajectory import count_frames, find_traj_files
 
 
 def _count_dcd_frames(dcd_path: str) -> int:
@@ -41,8 +42,8 @@ def find_last_completed_cycle(rep_dir: str) -> int:
     In the OpenMM backend no per-cycle step_N.coor files are written; instead
     the authoritative record is the 'cycle' field inside correction_state.json,
     which is updated every 10 cycles by _save_correction_state().  If that file
-    is absent (very early crash), the DCD trajectory frame count is used as a
-    rough lower bound.
+    is absent (very early crash), the trajectory (DCD or XTC) frame count is
+    used as a rough lower bound.
 
     Args:
         rep_dir (str): Path to replica directory to scan.
@@ -62,12 +63,12 @@ def find_last_completed_cycle(rep_dir: str) -> int:
         except Exception:
             pass
 
-    # Secondary: count DCD frames by reading the binary header directly.
-    dcd_files = glob.glob(f"{rep_dir}/rep*.dcd")
-    if dcd_files:
-        dcd_files.sort(key=os.path.getmtime, reverse=True)
-        n_frames = _count_dcd_frames(dcd_files[0])
+    # Secondary: count trajectory frames (DCD header, or XTC frame-header scan).
+    traj_files = find_traj_files(rep_dir, "rep*")
+    if traj_files:
+        traj_files.sort(key=os.path.getmtime, reverse=True)
+        n_frames = count_frames(traj_files[0])
         if n_frames > 0:
-            return n_frames   # 1 DCD frame per cycle (DCDReporter period = n_steps steps)
+            return n_frames   # 1 frame per cycle (reporter period = n_steps steps)
 
     return 0
