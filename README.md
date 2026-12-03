@@ -505,7 +505,7 @@ Let $`H\in\mathbb{R}^{3N\times m}`$ be the orthonormal harmonized active basis o
 
 $$
 p=HH^\top q,\qquad q_h=\frac{p}{\|p\|},\qquad
-q_c=\frac{(1-\alpha)q+\alpha q_h}{\|(1-\alpha)q+\alpha q_h\|}.
+q_c=\frac{(1-\alpha)q+\alpha q_h}{\|(1-\alpha)q+\alpha q_h\|}
 $$
 
 Here $`HH^\top`$ is the orthogonal projector onto the active subspace, $q_h$ is the normalized projection, and $`q_c`$ is the alpha-corrected direction entering the beta step. A numerically vanishing projection is rejected. The subscript $`c`$ in this section denotes the result **after alpha mixing**, not the preceding displacement correction alone.
@@ -516,7 +516,7 @@ Let $`E\in\mathbb{R}^{3N\times M}`$ contain the newly calculated search vectors 
 
 $$
 A^\top V=L_R\Sigma_R R_R^\top,\qquad
-O=R_RL_R^\top,\qquad W=VO.
+O=R_RL_R^\top,\qquad W=VO
 $$
 
 The columns $`w_j`$ of $`W`$ form the current orthonormal, continuously oriented reservoir. This full-reservoir alignment is distinct from the rectangular calculation that produces the active basis with $m$ columns $`H`$. Both bases are stored for the next update. The singular values in $`\Sigma_R`$ measure reservoir continuity.
@@ -524,7 +524,7 @@ The columns $`w_j`$ of $`W`$ form the current orthonormal, continuously oriented
 To express these transported directions in the original new-mode coordinates, define
 
 $$
-C=T^{-1}O,\qquad W=EC.
+C=T^{-1}O,\qquad W=EC
 $$
 
 This triangular transformation matters when the input basis requires orthonormalization: stiffness must be transformed consistently with the vectors.
@@ -535,7 +535,7 @@ Let $`D`$ be the mass-weighted ENM Hessian, and let $`K=E^\top D E`$ be its repr
 
 $$
 G=C^\top K C,\qquad \kappa_j=G_{jj},\qquad
-\lambda_{ref}=\lambda_{min}(K).
+\lambda_{ref}=\lambda_{min}(K)
 $$
 
 Thus $`\kappa_j`$ is the effective stiffness of the whole transported direction $`w_j`$. The reservoir is rejected if its stiffness matrix is non-finite, non-symmetric, unstable, or nearly singular; the numerical positive-definiteness condition is $`\lambda_{min}(K)>10^{-8}\lambda_{max}(K)>0`$.
@@ -555,17 +555,20 @@ Because $`w_j`$ and $`q_c`$ are normalized, $`p_j`$ is their cosine, and $`d_j`$
 First measure overlap with the active space:
 
 $$
-a_j=\|H^\top w_j\|^2=\sum_{i=1}^{m}(h_i^\top w_j)^2.
+a_j=\|H^\top w_j\|^2=\sum_{i=1}^{m}(h_i^\top w_j)^2
 $$
 
-Exclude the $`m`$ reservoir directions with largest $`a_j`$. Among the remaining directions, select the $B$ largest scores $s_j`$; denote their indices by $`J`$. Exclusion limits duplication of the active space but does not impose exact orthogonality. Scores that agree to $`10^{-12}`$ relative precision keep the persistent reservoir ordering. $`B`$ candidates with scores above $`10^{-12}`$ are required. With exactly $`M=m+B`$ search modes, every remaining candidate must qualify; a larger reservoir lets the score choose among alternatives.
+Exclude the $`m`$ reservoir directions with largest $`a_j`$. Among the remaining directions, select the $B$ largest scores $`s_j`$; denote their indices by $`J`$. Exclusion limits duplication of the active space but does not impose exact orthogonality. Scores that agree to $`10^{-12}`$ relative precision keep the persistent reservoir ordering. $`B`$ candidates with scores above $`10^{-12}`$ are required. With exactly $`M=m+B`$ search modes, every remaining candidate must qualify; a larger reservoir lets the score choose among alternatives.
 
 For the selected directions, define equal-magnitude coefficients
 
 $$
 b_j=\frac{\epsilon_j}{\sqrt{B}},\qquad
-\epsilon_j=\begin{cases}-1,&p_j<-10^{-12},\\+1,&p_j\geq-10^{-12},\end{cases}
-\qquad S=\sum_{j\in J}b_jw_j.
+\epsilon_j=\begin{cases}
+-1,&p_j<-10^{-12} \\
++1,&p_j\geq-10^{-12}
+\end{cases},
+\qquad S=\sum_{j\in J}b_jw_j
 $$
 
 Away from numerical zero, the signs make each selected contribution point toward the same hemisphere as $`q_c`$. Near-zero projections retain the transported sign rather than introducing an arbitrary reversal. Since the selected reservoir vectors are orthonormal, $`\|S\|=1`$. The equal magnitudes apply to the $`B`$ **harmonized directions**, not to all instantaneous modes contained in them.
@@ -576,7 +579,7 @@ The final direction is
 
 $$
 q_{new}=\frac{q_c+\beta S}{\|q_c+\beta S\|}
-=\frac{q_c+\beta S}{\sqrt{1+\beta^2+2\beta q_c^\top S}}.
+=\frac{q_c+\beta S}{\sqrt{1+\beta^2+2\beta q_c^\top S}}
 $$
 
 Beta sets the relative amplitude of the supplementary combination before normalization. It is neither an energy fraction nor a count-based division of the excitation energy. The code verifies $`q_{new}^\top q_c>0`$; this local continuity condition does not prevent a later trajectory from returning toward its starting conformation.
@@ -594,7 +597,7 @@ The supplementary mixture's effective stiffness is
 
 $$
 \kappa_S=b^\top G_{JJ}b
-=\sum_{j\in J}b_j^2G_{jj}+\sum_{j\ne k\in J}b_jb_kG_{jk}.
+=\sum_{j\in J}b_j^2G_{jj}+\sum_{j\ne k\in J}b_jb_kG_{jk}
 $$
 
 The off-diagonal term is retained and reported. Harmonized directions are not generally independent eigenmodes, so their mixture cannot be characterized only by a sum of diagonal eigenvalues.
@@ -634,7 +637,7 @@ The configuration process is straightforward. Some technical aspects will be cov
 Choosing which normal mode to include in the `pyadmd` calculation is crucial for the expected result. We strongly recommend first calculating the ENM modes (`pyadmd enm`), examining them carefully, and then proceeding with the workflow using the `pyadmd run` command. From an exploratory perspective, the collectivity data derived from ENM calculations can provide insights into the importance or dominance of each normal mode within the system's overall dynamics. However, there are phenomena where a specific mode (or set of modes) is better suited to explain the particular conformational transitions involved.
 
 ## Energy injection
-The excitation cycle length is set by `--cycle-steps` (default: $`50`$ steps; with a $`2~fs`$ timestep, $`0.1~ps`$). This means that every cycle the system receives the additional amount of energy defined by the user. Therefore, when studying large scale motions, it is advised to inject small amounts of energy in order to avoid structural distortions caused by an excessive energy injection. Usually, an excitation energy of $`0.5~kcal/mol`$ is sufficient to achieve a large exploration of the conformational space ($`2~kcal/mol`$ if Cα-only ENM).
+The excitation cycle length is set by `--cycle-steps` (default: $`50`$ steps; with a $`2~fs`$ timestep, $`0.1~ps`$). This means that every cycle the system receives the additional amount of energy defined by the user. Therefore, when studying large scale motions, it is advised to inject small amounts of energy in order to avoid structural distortions caused by an excessive energy injection. Usually, an excitation energy of $`0.5~kcal/mol`$ is sufficient to achieve a large exploration of the conformational space ($`2~kcal/mol`$ if Cα ENM).
 
 ## Simulation time
 The total simulation time may require a tuning depending on the system size, energy injection and nature of the motion being excited. Considering a large scale global motion, there is a trade-off between the energy injection and the total simulation time. Larger amounts of energy allow a shorter simulation time, however, this may not be advised as discussed above.
