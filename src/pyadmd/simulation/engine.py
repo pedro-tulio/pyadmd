@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import openmm as mm
 from openmm import app, unit, Platform
+from openmm.app.internal.unitcell import reducePeriodicBoxVectors
 
 from pyadmd.console import ConsoleConfig
 from pyadmd.io.state import SystemState
@@ -252,17 +253,11 @@ class OpenMMSimulationEngine:
             state (SystemState): System state object containing positions,
                 velocities, and box vectors in nm and nm/ps units.
         """
-        a, b, c = state.box_vectors_nm
-        a, b, c = np.array(a), np.array(b), np.array(c)
         # Reduce box vectors to OpenMM's required form
-        c[0] -= a[0] * np.round(c[0] / a[0])
-        c[1] -= b[1] * np.round(c[1] / b[1])
-        b[0] -= a[0] * np.round(b[0] / a[0])
-        self.simulation.context.setPeriodicBoxVectors(
-            mm.Vec3(*a) * unit.nanometer,
-            mm.Vec3(*b) * unit.nanometer,
-            mm.Vec3(*c) * unit.nanometer,
+        a, b, c = reducePeriodicBoxVectors(
+            [mm.Vec3(*v) for v in state.box_vectors_nm]
         )
+        self.simulation.context.setPeriodicBoxVectors(a, b, c)
         pos = [mm.Vec3(*p) for p in state.positions_nm]
         self.simulation.context.setPositions(
             unit.Quantity(pos, unit.nanometer)

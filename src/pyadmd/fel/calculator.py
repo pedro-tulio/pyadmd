@@ -957,11 +957,6 @@ class FreeEnergyCalculator:
                   and len(ts.dimensions) >= 6
                   and np.all(ts.dimensions[:3] > 0.0))
 
-        if has_box:
-            # Wrap whole molecules back into the primary cell
-            # using bonded connectivity from the PSF
-            merged_u.atoms.wrap(compound='fragments')
-
         pos_nm = merged_u.atoms.positions.copy() * 0.1   # Å → nm
         if has_box:
             vecs_ang = triclinic_vectors(ts.dimensions)   # (3, 3) Å
@@ -1006,7 +1001,7 @@ class FreeEnergyCalculator:
     _KCAL_A2_TO_KJ_NM2: float = 418.4
 
     # Frame stride used when accumulating positions for GROMOS clustering
-    _CLUSTER_STRIDE: int = 3
+    _CLUSTER_STRIDE: int = 10
 
     # Exact production-end checkpoint
     _PROD_CHECKPOINT_FILE: str = "prod_checkpoint.chk"
@@ -1074,7 +1069,7 @@ class FreeEnergyCalculator:
 
         # Backbone restraint
         bb_force = mm.CustomExternalForce(
-            "k_bb*((x-x0)^2+(y-y0)^2+(z-z0)^2)"
+            "k_bb*periodicdistance(x,y,z,x0,y0,z0)^2"
         )
         bb_force.addGlobalParameter("k_bb", 0.0)
         bb_force.addPerParticleParameter("x0")
@@ -1083,7 +1078,7 @@ class FreeEnergyCalculator:
 
         # Sidechain restraint
         sc_force = mm.CustomExternalForce(
-            "k_sc*((x-x0)^2+(y-y0)^2+(z-z0)^2)"
+            "k_sc*periodicdistance(x,y,z,x0,y0,z0)^2"
         )
         sc_force.addGlobalParameter("k_sc", 0.0)
         sc_force.addPerParticleParameter("x0")
@@ -1416,9 +1411,6 @@ class FreeEnergyCalculator:
         has_box = (ts.dimensions is not None
                   and len(ts.dimensions) >= 6
                   and np.all(ts.dimensions[:3] > 0.0))
-
-        if has_box:
-            u.atoms.wrap(compound='fragments')
 
         pos_nm = u.atoms.positions.copy() * 0.1   # Å → nm
         if has_box:

@@ -83,7 +83,7 @@ class NAMDInputReader:
         b_proj = b - np.dot(b, ax) * ax
         ay = b_proj / np.linalg.norm(b_proj)
         az = np.cross(ax, ay)
-        R = np.vstack([ax, ay, az]).T
+        R = np.vstack([ax, ay, az])
         return R
 
     @staticmethod

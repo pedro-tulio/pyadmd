@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyadmd"
-version = "3.6.3"
+version = "3.6.4"
 description = "Adaptive Molecular Dynamics with Excited Normal Modes (aMDeNM) on OpenMM."
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -36,8 +36,8 @@ dependencies = [
     "mdanalysis>=2.9.0",
     "biopython",
     "rs-dssp>=0.2.1",
-    "openmm[cuda13]>=8.6.1",
-    "cupy-cuda13x"
+    "openmm[cuda12]>=8.6.1",
+    "cupy-cuda12x"
 ]
 
 [project.scripts]
